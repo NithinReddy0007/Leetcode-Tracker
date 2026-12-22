@@ -1,0 +1,5 @@
+httpx>=0.27,<1
+SQLAlchemy>=1.4.54,<2
+fastapi>=0.110,<1
+uvicorn>=0.30,<1
+ortools>=9.11,<10

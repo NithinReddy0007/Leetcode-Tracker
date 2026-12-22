@@ -1,0 +1,117 @@
+import type {
+  Concept,
+  HistoryStrip,
+  PatternSummary,
+  Profile,
+  RecommendationPreview,
+  Statistics,
+  SyncStatus,
+  Target,
+  Timeline,
+  TimelineProblem,
+} from './types'
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
+  })
+  const payload = await response.json().catch(() => null)
+  if (!response.ok) {
+    const detail = payload?.detail
+    const shortages = detail?.shortages as Record<
+      string,
+      { requested: number; available: number }
+    > | undefined
+    const shortageMessage = shortages
+      ? Object.entries(shortages)
+          .map(
+            ([difficulty, counts]) =>
+              `${difficulty}: ${Math.max(0, counts.requested - counts.available)} short`,
+          )
+          .join('; ')
+      : ''
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : typeof detail?.message === 'string'
+          ? `${detail.message}${shortageMessage ? ` ${shortageMessage}.` : ''}`
+          : `Request failed (${response.status})`
+    throw new Error(message)
+  }
+  return payload as T
+}
+
+export const api = {
+  profile: () => request<Profile>('/api/profile'),
+  saveProfile: (value: {
+    username: string
+    account_start_date: string | null
+    timezone_name: string
+  }) =>
+    request<Profile>('/api/profile', {
+      method: 'PUT',
+      body: JSON.stringify(value),
+    }),
+  syncStatus: () => request<SyncStatus>('/api/sync/status'),
+  startSync: () => request<{ status: string }>('/api/sync', { method: 'POST', body: '{}' }),
+  statistics: () => request<Statistics>('/api/statistics'),
+  historyStrip: () => request<HistoryStrip>('/api/history-strip'),
+  timeline: (year: number) => request<Timeline>(`/api/timeline?year=${year}`),
+  timelineDay: (day: string) =>
+    request<{ date: string; timezone_name: string; problems: TimelineProblem[] }>(
+      `/api/timeline/${day}`,
+    ),
+  concepts: () => request<Concept[]>('/api/concepts'),
+  patterns: () =>
+    request<{ patterns: PatternSummary[]; unlabelled_count: number }>('/api/patterns'),
+  targets: () => request<Target[]>('/api/targets'),
+  preview: (
+    counts: Record<'easy_count' | 'medium_count' | 'hard_count', number>,
+    concepts: string[],
+    includePremium: boolean,
+  ) => {
+    const params = new URLSearchParams({
+      easy_count: String(counts.easy_count),
+      medium_count: String(counts.medium_count),
+      hard_count: String(counts.hard_count),
+      include_premium: String(includePremium),
+    })
+    concepts.forEach((concept) => params.append('concepts_selected', concept))
+    return request<RecommendationPreview>(`/api/recommendations/preview?${params}`)
+  },
+  createTarget: (value: {
+    easy_count: number
+    medium_count: number
+    hard_count: number
+    concepts: string[]
+    include_premium: boolean
+  }) =>
+    request<Target>('/api/targets', {
+      method: 'POST',
+      body: JSON.stringify(value),
+    }),
+  replace: (targetId: number, recommendationId: number) =>
+    request<Target>(
+      `/api/targets/${targetId}/recommendations/${recommendationId}/replace`,
+      { method: 'POST' },
+    ),
+  dismiss: (targetId: number, recommendationId: number) =>
+    request<{ status: string }>(
+      `/api/targets/${targetId}/recommendations/${recommendationId}/dismiss`,
+      { method: 'POST' },
+    ),
+  feedback: (targetId: number, recommendationId: number, feedback: string) =>
+    request<{ status: string }>(
+      `/api/targets/${targetId}/recommendations/${recommendationId}/feedback`,
+      { method: 'POST', body: JSON.stringify({ feedback }) },
+    ),
+  updatePatterns: (slug: string, pattern_slugs: string[]) =>
+    request<{ problem_slug: string; patterns: { slug: string; source: string }[] }>(
+      `/api/problems/${slug}/patterns`,
+      { method: 'PUT', body: JSON.stringify({ pattern_slugs }) },
+    ),
+}

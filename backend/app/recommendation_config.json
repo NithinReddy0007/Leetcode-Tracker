@@ -1,0 +1,13 @@
+{
+  "weights": {
+    "pattern": 0.35,
+    "topic": 0.20,
+    "text": 0.20,
+    "similar": 0.10,
+    "difficulty": 0.15
+  },
+  "pattern_half_life_days": 45,
+  "text_batch_size": 20,
+  "candidate_pool_per_difficulty": 120,
+  "cp_sat_time_limit_seconds": 10
+}

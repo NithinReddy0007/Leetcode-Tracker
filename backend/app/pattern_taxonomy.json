@@ -1,0 +1,84 @@
+{
+  "patterns": [
+    {
+      "slug": "sliding-window",
+      "name": "Sliding window",
+      "topic_tags": ["sliding-window"],
+      "slug_contains": ["longest-substring-without-repeating-characters"]
+    },
+    {
+      "slug": "two-pointers",
+      "name": "Two pointers",
+      "topic_tags": ["two-pointers"],
+      "slug_contains": []
+    },
+    {
+      "slug": "binary-search-on-answer",
+      "name": "Binary search on answer",
+      "topic_tags": [],
+      "slug_contains": [
+        "koko-eating-bananas",
+        "capacity-to-ship-packages-within-d-days",
+        "minimum-number-of-days-to-make-m-bouquets",
+        "split-array-largest-sum",
+        "minimum-limit-of-balls-in-a-bag",
+        "minimized-maximum-of-products-distributed-to-any-store",
+        "maximum-running-time-of-n-computers"
+      ]
+    },
+    {
+      "slug": "monotonic-stack",
+      "name": "Monotonic stack",
+      "topic_tags": ["monotonic-stack"],
+      "slug_contains": []
+    },
+    {
+      "slug": "knapsack-01",
+      "name": "0/1 knapsack",
+      "topic_tags": ["0-1-knapsack"],
+      "slug_contains": []
+    },
+    {
+      "slug": "breadth-first-search",
+      "name": "Breadth-first search",
+      "topic_tags": ["breadth-first-search"],
+      "slug_contains": []
+    },
+    {
+      "slug": "depth-first-search",
+      "name": "Depth-first search",
+      "topic_tags": ["depth-first-search"],
+      "slug_contains": []
+    },
+    {
+      "slug": "backtracking",
+      "name": "Backtracking",
+      "topic_tags": ["backtracking"],
+      "slug_contains": []
+    },
+    {
+      "slug": "topological-sort",
+      "name": "Topological sort",
+      "topic_tags": ["topological-sort"],
+      "slug_contains": []
+    },
+    {
+      "slug": "union-find",
+      "name": "Union-find",
+      "topic_tags": ["union-find"],
+      "slug_contains": []
+    },
+    {
+      "slug": "prefix-sum",
+      "name": "Prefix sum",
+      "topic_tags": ["prefix-sum"],
+      "slug_contains": []
+    },
+    {
+      "slug": "heap",
+      "name": "Heap",
+      "topic_tags": ["heap-priority-queue"],
+      "slug_contains": []
+    }
+  ]
+}
