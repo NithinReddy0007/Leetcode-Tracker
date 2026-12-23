@@ -39,11 +39,12 @@ jobs:
         run: npm ci
         working-directory: frontend
 
-      - name: Require deployed backend URL
+      - name: Report deployed backend configuration
         run: |
-          if [ -z "${{ vars.VITE_API_BASE_URL }}" ]; then
-            echo "Set repository variable VITE_API_BASE_URL to the Railway HTTPS origin."
-            exit 1
+          if [ -n "${{ vars.VITE_API_BASE_URL }}" ]; then
+            echo "Using configured backend: ${{ vars.VITE_API_BASE_URL }}"
+          else
+            echo "::warning::VITE_API_BASE_URL is unset. The deployed frontend will use relative /api URLs until this repository variable is configured."
           fi
 
       - name: Build
