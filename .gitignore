@@ -8,6 +8,7 @@
 *.db
 *.db-shm
 *.db-wal
+*.py[cod]
 __pycache__/
 .pytest_cache/
 frontend/node_modules/

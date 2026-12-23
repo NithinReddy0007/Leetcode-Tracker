@@ -4,7 +4,6 @@ import math
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-import math
 from typing import Callable, Any
 from zoneinfo import ZoneInfo
 
@@ -321,9 +320,8 @@ class SyncService:
     def _sync_new_submissions(self, session: Session, state: SyncState) -> int:
         state.sync_status = "incremental"
         session.commit()
-        offset = 0
         inserted = 0
-
+        offset = 0
         while True:
             data = self._query(
                 SUBMISSION_LIST_QUERY,
@@ -337,27 +335,15 @@ class SyncService:
                 raise LeetCodeAPIError(
                     "Submission history response has an invalid page shape"
                 )
+            if has_next and not submissions:
+                raise LeetCodeAPIError(
+                    "Incremental submission pagination made no progress"
+                )
 
-            ids = [str(item.get("id")) for item in submissions if isinstance(item, dict)]
-            existing = set(
-                session.scalars(select(Submission.id).where(Submission.id.in_(ids)))
-            ) if ids else set()
-            new_submissions: list[dict[str, Any]] = []
-            found_boundary = False
-            for item in submissions:
-                if not isinstance(item, dict) or item.get("id") is None:
-                    raise LeetCodeAPIError("Submission page contains an invalid entry")
-                if str(item["id"]) in existing:
-                    found_boundary = True
-                    break
-                new_submissions.append(item)
-
-            inserted += self._store_submissions(session, new_submissions)
+            inserted += self._store_submissions(session, submissions)
             session.commit()
-            if found_boundary or not has_next:
+            if not has_next:
                 break
-            if not submissions or not new_submissions:
-                raise LeetCodeAPIError("Incremental submission sync made no progress")
             offset += len(submissions)
             self.sleep(0.25)
         state.sync_status = "complete"

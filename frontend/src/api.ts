@@ -12,14 +12,25 @@ import type {
 } from './types'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: {
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  })
-  const payload = await response.json().catch(() => null)
+  let response: Response
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...init?.headers,
+      },
+    })
+  } catch (reason) {
+    throw new Error(
+      reason instanceof Error ? `Could not reach the local API: ${reason.message}` : 'Could not reach the local API.',
+    )
+  }
+  const contentType = response.headers.get('content-type') ?? ''
+  const payload = contentType.includes('application/json')
+    ? await response.json().catch(() => null)
+    : null
   if (!response.ok) {
     const detail = payload?.detail
     const shortages = detail?.shortages as Record<
@@ -41,6 +52,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
           ? `${detail.message}${shortageMessage ? ` ${shortageMessage}.` : ''}`
           : `Request failed (${response.status})`
     throw new Error(message)
+  }
+  if (payload === null) {
+    throw new Error(`The local API returned an invalid ${contentType || 'non-JSON'} response (${response.status}).`)
   }
   return payload as T
 }

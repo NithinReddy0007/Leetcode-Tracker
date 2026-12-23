@@ -4,6 +4,7 @@ import csv
 import json
 import io
 import os
+import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -15,7 +16,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.config import PROJECT_ROOT, load_local_env
@@ -48,6 +48,8 @@ from backend.app.sync_service import PROFILE_QUERY, SyncService, submission_day
 
 engine = create_database_engine()
 SessionFactory = create_session_factory(engine)
+_SYNC_LOCK = threading.Lock()
+_IN_PROGRESS_SYNC_STATUSES = {"queued", "catalog", "submissions", "incremental"}
 
 app = FastAPI(title="LeetCode Practice Logbook")
 app.add_middleware(
@@ -107,15 +109,22 @@ def _import_timestamp(value: Any) -> int:
     if isinstance(value, bool):
         raise ValueError("Submission timestamp must be UTC epoch seconds or ISO datetime.")
     if isinstance(value, int):
-        return value
-    if isinstance(value, str) and value.isdigit():
-        return int(value)
-    if isinstance(value, str):
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        timestamp = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        timestamp = int(value.strip())
+    else:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Submission timestamp must be UTC epoch seconds or ISO datetime.")
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("Submission timestamp is not a valid ISO datetime.") from exc
         if parsed.tzinfo is None:
             raise ValueError("ISO submission timestamps must include a timezone.")
-        return int(parsed.astimezone(timezone.utc).timestamp())
-    raise ValueError("Submission timestamp must be UTC epoch seconds or ISO datetime.")
+        timestamp = int(parsed.astimezone(timezone.utc).timestamp())
+    if timestamp < 0 or timestamp > 253402300799:
+        raise ValueError("Submission timestamp is outside the supported UTC date range.")
+    return timestamp
 
 
 def _import_bool(value: Any) -> bool:
@@ -239,6 +248,10 @@ def _pattern_summary(session: Session, timezone_name: str) -> list[dict[str, Any
 def initialize_database() -> None:
     create_schema(engine)
     with SessionFactory() as session:
+        state = session.get(SyncState, 1)
+        if state is not None and state.sync_status in _IN_PROGRESS_SYNC_STATUSES:
+            state.sync_status = "error"
+            session.commit()
         refresh_auto_labels(session)
 
 
@@ -298,15 +311,15 @@ def save_profile(
 
 
 def _run_sync(username: str, account_date: date | None, timezone_name: str) -> None:
-    cookies = _read_cookies()
-    if cookies is None:
-        with SessionFactory() as session:
-            state = session.get(SyncState, 1)
-            if state is not None:
-                state.sync_status = "auth_error"
-                session.commit()
-        return
     try:
+        cookies = _read_cookies()
+        if cookies is None:
+            with SessionFactory() as session:
+                state = session.get(SyncState, 1)
+                if state is not None:
+                    state.sync_status = "auth_error"
+                    session.commit()
+            return
         with LeetCodeClient() as client:
             SyncService(SessionFactory, client, cookies).sync(
                 username,
@@ -323,7 +336,7 @@ def _run_sync(username: str, account_date: date | None, timezone_name: str) -> N
                     "auth_error" if exc.status_code in (401, 403) else "error"
                 )
                 session.commit()
-    except (ValueError, SQLAlchemyError):
+    except Exception:
         with SessionFactory() as session:
             state = session.get(SyncState, 1)
             if state is not None:
@@ -357,24 +370,21 @@ def start_sync(
     if payload.account_start_date and payload.account_start_date > date.today():
         raise HTTPException(status_code=422, detail="Account start date cannot be in the future.")
 
-    if state is not None and state.sync_status in {
-        "queued",
-        "catalog",
-        "submissions",
-        "incremental",
-    }:
-        raise HTTPException(status_code=409, detail="A sync is already running.")
-    if state is None:
-        state = SyncState(id=1, username=username)
-        session.add(state)
-    state.sync_status = "queued"
-    session.commit()
-    background_tasks.add_task(
-        _run_sync,
-        username,
-        payload.account_start_date or state.account_start_date,
-        timezone_name,
-    )
+    with _SYNC_LOCK:
+        state = session.get(SyncState, 1)
+        if state is not None and state.sync_status in _IN_PROGRESS_SYNC_STATUSES:
+            raise HTTPException(status_code=409, detail="A sync is already running.")
+        if state is None:
+            state = SyncState(id=1, username=username)
+            session.add(state)
+        state.sync_status = "queued"
+        session.commit()
+        background_tasks.add_task(
+            _run_sync,
+            username,
+            payload.account_start_date or state.account_start_date,
+            timezone_name,
+        )
     return {"status": "queued"}
 
 
@@ -422,7 +432,16 @@ async def import_history(
     try:
         if content_type in {"text/csv", "application/csv"}:
             decoded = body.decode("utf-8-sig")
-            submissions = list(csv.DictReader(io.StringIO(decoded)))
+            reader = csv.DictReader(io.StringIO(decoded))
+            if reader.fieldnames is None:
+                raise ValueError("CSV header row is missing.")
+            required_csv_fields = {"id", "titleSlug", "statusDisplay", "timestamp"}
+            missing_fields = sorted(required_csv_fields - set(reader.fieldnames))
+            if missing_fields:
+                raise ValueError(
+                    "CSV missing required columns: " + ", ".join(missing_fields)
+                )
+            submissions = list(reader)
             problems = []
             confirmed_complete = history_complete
         else:
@@ -434,9 +453,10 @@ async def import_history(
             elif isinstance(payload, dict):
                 submissions = payload.get("submissions")
                 problems = payload.get("problems", [])
-                confirmed_complete = history_complete or payload.get(
-                    "history_complete", False
-                ) is True
+                payload_complete = payload.get("history_complete", False)
+                if not isinstance(payload_complete, bool):
+                    raise ValueError("JSON history_complete must be true or false.")
+                confirmed_complete = history_complete or payload_complete
             else:
                 raise ValueError("JSON import must contain submissions.")
     except (UnicodeDecodeError, json.JSONDecodeError, csv.Error, ValueError) as exc:
@@ -456,32 +476,50 @@ async def import_history(
         slug = item.get("titleSlug") or item.get("problem_slug") or item.get("slug")
         if not isinstance(slug, str) or not slug:
             raise HTTPException(status_code=422, detail="Problem metadata needs a slug.")
+        if slug in problem_metadata:
+            raise HTTPException(status_code=422, detail=f"Duplicate problem metadata for '{slug}'.")
         problem_metadata[slug] = item
 
     submission_rows: list[dict[str, Any]] = []
+    seen_submission_ids: set[str] = set()
     for item in submissions:
         if not isinstance(item, dict):
             raise HTTPException(status_code=422, detail="Submission rows must be objects.")
+        if None in item:
+            raise HTTPException(status_code=422, detail="Submission row contains extra CSV columns.")
         submission_id = item.get("id") or item.get("submission_id")
         slug = item.get("titleSlug") or item.get("problem_slug") or item.get("slug")
         status = item.get("statusDisplay") or item.get("status")
-        if submission_id is None or not isinstance(slug, str) or not slug:
+        if isinstance(submission_id, bool) or not isinstance(submission_id, (str, int)):
+            raise HTTPException(status_code=422, detail="Each submission needs a valid ID.")
+        submission_id = str(submission_id).strip()
+        if not submission_id:
+            raise HTTPException(status_code=422, detail="Each submission needs a valid ID.")
+        if submission_id in seen_submission_ids:
+            raise HTTPException(status_code=422, detail=f"Duplicate submission ID '{submission_id}'.")
+        seen_submission_ids.add(submission_id)
+        if not isinstance(slug, str) or not slug.strip():
             raise HTTPException(status_code=422, detail="Each submission needs an ID and problem slug.")
-        if not isinstance(status, str) or not status:
+        slug = slug.strip()
+        if not isinstance(status, str) or not status.strip():
             raise HTTPException(status_code=422, detail="Each submission needs a status.")
+        status = status.strip()
         try:
             timestamp = _import_timestamp(
                 item.get("timestamp", item.get("submitted_at_utc", item.get("submitted_at")))
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        language = item.get("lang") or item.get("language")
+        if language is not None and not isinstance(language, str):
+            raise HTTPException(status_code=422, detail="Submission language must be text.")
         submission_rows.append(
             {
                 "id": str(submission_id),
                 "problem_slug": slug,
                 "submitted_at_utc": timestamp,
                 "status": status,
-                "language": item.get("lang") or item.get("language"),
+                "language": language.strip() if isinstance(language, str) else None,
             }
         )
         if slug not in problem_metadata and item.get("title"):
@@ -500,6 +538,7 @@ async def import_history(
         premium_value = item.get("is_premium", item.get("paidOnly"))
         if (
             not isinstance(title, str)
+            or not title.strip()
             or difficulty not in DIFFICULTIES
             or premium_value is None
         ):
@@ -1093,6 +1132,25 @@ def create_target(
             status_code=409,
             detail={"message": str(exc), "shortages": exc.shortages},
         ) from exc
+    except LeetCodeAPIError as exc:
+        target = session.get(PracticeTarget, target.id)
+        if target is not None:
+            target.status = "error"
+            session.commit()
+        status_code = 401 if exc.status_code in (401, 403) else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail="Could not fetch recommendation data from LeetCode.",
+        ) from exc
+    except Exception as exc:
+        target = session.get(PracticeTarget, target.id)
+        if target is not None:
+            target.status = "error"
+            session.commit()
+        raise HTTPException(
+            status_code=500,
+            detail="Could not generate recommendations.",
+        ) from exc
     target = session.get(PracticeTarget, target.id)
     return _target_json(session, target)
 
@@ -1167,9 +1225,20 @@ def replace_recommendation(
             status_code=409,
             detail={"message": str(exc), "shortages": exc.shortages},
         ) from exc
+    except LeetCodeAPIError as exc:
+        status_code = 401 if exc.status_code in (401, 403) else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail="Could not fetch replacement candidate data from LeetCode.",
+        ) from exc
     except ValueError as exc:
         status_code = 404 if str(exc) == "Problem was not found" else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Could not replace the recommendation.",
+        ) from exc
     session.expire_all()
     target = session.get(PracticeTarget, target_id)
     return _target_json(session, target)

@@ -1455,6 +1455,8 @@ function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return window.localStorage.getItem('theme') === 'dark' ? 'dark' : 'light'
   })
+  const refreshSequence = useRef(0)
+  const actionRunning = useRef(false)
   const closeDayPanel = useCallback(() => setSelectedDay(null), [])
 
   const fetchTrackerData = useCallback(() => Promise.all([
@@ -1490,7 +1492,9 @@ function App() {
   }, [])
 
   const refresh = useCallback(async (targetId?: number) => {
-    applyTrackerData(await fetchTrackerData(), targetId)
+    const sequence = ++refreshSequence.current
+    const data = await fetchTrackerData()
+    if (sequence === refreshSequence.current) applyTrackerData(data, targetId)
   }, [applyTrackerData, fetchTrackerData])
 
   useEffect(() => {
@@ -1520,28 +1524,55 @@ function App() {
   const syncRunning = ['queued', 'catalog', 'submissions', 'incremental'].includes(syncStatus.status)
   useEffect(() => {
     if (!syncRunning) return
+    let pollCount = 0
+    let active = true
     const timer = window.setInterval(() => {
+      if (!active) return
+      pollCount += 1
       void api.syncStatus()
         .then((status) => {
+          if (!active) return
           setSyncStatus(status)
           if (!['queued', 'catalog', 'submissions', 'incremental'].includes(status.status)) {
+            active = false
+            window.clearInterval(timer)
             void refresh()
           }
         })
-        .catch((reason: unknown) =>
-          setGlobalError(reason instanceof Error ? reason.message : 'Could not read sync status.'),
-        )
+        .catch((reason: unknown) => {
+          if (!active) return
+          setGlobalError(reason instanceof Error ? reason.message : 'Could not read sync status.')
+          active = false
+          window.clearInterval(timer)
+        })
+      if (pollCount >= 500) {
+        active = false
+        window.clearInterval(timer)
+        setSyncStatus({ status: 'error', error: 'Sync status polling timed out.' })
+        setGlobalError('Sync status polling timed out. Check sync status before retrying.')
+      }
     }, 1200)
-    return () => window.clearInterval(timer)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
   }, [refresh, syncRunning])
 
   useEffect(() => {
     if (page !== 'timeline') return
+    let active = true
     void api.timeline(year)
-      .then(setTimeline)
-      .catch((reason: unknown) =>
-        setGlobalError(reason instanceof Error ? reason.message : 'Could not load timeline.'),
-      )
+      .then((nextTimeline) => {
+        if (active) setTimeline(nextTimeline)
+      })
+      .catch((reason: unknown) => {
+        if (active) {
+          setGlobalError(reason instanceof Error ? reason.message : 'Could not load timeline.')
+        }
+      })
+    return () => {
+      active = false
+    }
   }, [page, year])
 
   const handleSaveProfile = async (value: {
@@ -1578,6 +1609,8 @@ function App() {
     concepts: string[]
     include_premium: boolean
   }) => {
+    if (actionRunning.current) return
+    actionRunning.current = true
     setWorking(true)
     setGlobalError('')
     try {
@@ -1588,6 +1621,7 @@ function App() {
     } catch (reason) {
       setGlobalError(reason instanceof Error ? reason.message : 'Could not generate recommendations.')
     } finally {
+      actionRunning.current = false
       setWorking(false)
     }
   }
@@ -1598,6 +1632,8 @@ function App() {
     feedback?: string,
   ) => {
     if (!selectedTarget) return
+    if (actionRunning.current) return
+    actionRunning.current = true
     setWorkingId(recommendationId)
     setGlobalError('')
     try {
@@ -1613,6 +1649,7 @@ function App() {
     } catch (reason) {
       setGlobalError(reason instanceof Error ? reason.message : 'Could not update recommendation.')
     } finally {
+      actionRunning.current = false
       setWorkingId(null)
     }
   }

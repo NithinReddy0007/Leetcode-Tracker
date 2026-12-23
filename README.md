@@ -85,3 +85,12 @@ npm --prefix frontend run build
 For frontend development, start the API with
 `python -m uvicorn backend.app.api:app --host 127.0.0.1 --port 8000`, then run
 `npm --prefix frontend run dev`. Vite proxies `/api` to the local backend.
+
+## Deployment limitation
+
+GitHub Pages hosts static files only. It cannot run FastAPI, SQLite, cookies,
+or background sync. The deployed page is therefore not a functioning backend
+copy of this application. Public hosting requires a separately deployed
+FastAPI service and a persistent database, plus a frontend API base URL;
+cookies and credentials must stay on that backend host. The GitHub Pages
+workflow intentionally publishes static frontend assets only for local-only use.

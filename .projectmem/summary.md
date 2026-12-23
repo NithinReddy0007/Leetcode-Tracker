@@ -15,6 +15,10 @@ A private, local tracker for one LeetCode account. The backend stores profile hi
   - Partial attempt: Added CP-SAT total and per-difficulty balance objectives, shortage and overlap tests, plus API routes; backend tests and imports pass, integration remains. [backend/app/recommendation_service.py; backend/app/api.py; backend/tests/test_recommendation_service.py]
 - [OPEN] #0002 LeetCode public profile API does not expose an account creation date [backend/check_leetcode_endpoints.py:42] (open)
   - Partial attempt: Probed matchedUser.profile.createdAt; live GraphQL rejects the field. Calendar only exposes active years, not registration date. [backend/check_leetcode_endpoints.py:42]
+- [DONE] #0016 Second-pass review identified stale timeline responses and sync polling timeout UI state as potential genuine bugs [frontend/src/App.tsx] -> Timeline stale responses, sync timeout UI, incremental one-pass pagination, and target/replace external-failure handling now have verified fixes. [frontend/src/App.tsx;backend/app/api.py;backend/app/sync_service.py] (fixed)
+- [DONE] #0015 Repository audit found sync exception/concurrency/restart, import, frontend polling/race, cache, workflow, and deployment risks [backend/app/api.py; backend/app/sync_service.py; frontend/src/App.tsx] -> Fixed Vite asset base mismatch: local build uses root assets, GitHub Pages build uses /Leetcode-Tracker/ subpath. [frontend/vite.config.ts;.github/workflows/deploy.yml] (fixed)
+  - Partial attempt: Added sync exception/concurrency/restart handling, robust incremental scans, stricter imports, cache cleanup, workflow tests, and frontend response/polling guards. [backend/app/api.py;backend/app/sync_service.py;frontend/src/api.ts]
+  - Partial attempt: Made Vite base configurable; local builds use root assets and GitHub Pages build uses repository subpath. [frontend/vite.config.ts;.github/workflows/deploy.yml]
 - [DONE] #0014 Practice preview reports zero candidates despite nonzero unsolved concept counts in the live database [frontend/src/App.tsx] -> Uppercase Easy/Medium/Hard catalog values now normalize to UI/API names and live SQLite startup backfills legacy rows. [backend/app/difficulty.py;backend/app/database.py] (fixed)
   - Failed attempt: Added uppercase GraphQL difficulty regressions; tests reproduce zero previews, shortages, rejected imports, and missing chart counts. [backend/app/recommendation_service.py]
 - [DONE] #0013 React effects triggered set-state-in-effect lint warnings in timeline and initial data loading [frontend/src/App.tsx] -> Frontend lint now passes after removing synchronous effect updates; targeted tests and typecheck pass. [frontend/src/App.tsx] (fixed)
@@ -30,16 +34,14 @@ A private, local tracker for one LeetCode account. The backend stores profile hi
 - [DONE] #0006 SyncState does not persist sync_status, but API reads and writes it during sync [backend/app/database.py:SyncState] -> Added sync_status column with safe legacy migration; test confirms prior sync username remains intact. [backend/app/database.py; backend/tests/test_sync_service.py] (fixed)
   - Partial attempt: Added persisted sync_status column and safe migration; fresh-schema tests pass, legacy-schema migration still needs a focused test. [backend/app/database.py]
   - Failed attempt: Initial migration-test patch missed the existing test tail context; no files changed. [backend/tests/test_sync_service.py]
-- [DONE] #0004 SQLAlchemy 2 install conflicts with globally installed dataset package requiring SQLAlchemy below 2 [backend/requirements.txt] -> Set project to SQLAlchemy 1.4-compatible ORM and restored SQLAlchemy 1.4.54, avoiding dataset version conflict. [backend/requirements.txt] (fixed)
-  - Partial attempt: Switched ORM declarations to SQLAlchemy 1.4-compatible mappings and lowered project minimum to 1.4.54. [backend/app/database.py]
-- [DONE] #0003 Sync tests cannot collect because installed SQLAlchemy lacks SQLAlchemy 2 DeclarativeBase [backend/app/database.py:8] -> Installed SQLAlchemy 2.1 to satisfy DeclarativeBase import; all 8 tests now pass. [backend/requirements.txt] (fixed)
-- ...and 1 older fixed issue not shown (`pjm search`, or `get_issue(issue_id)` via MCP)
+- ...and 3 older fixed issues not shown (`pjm search`, or `get_issue(issue_id)` via MCP)
 
 ## Decisions
 - Build the LeetCode tracker as a local single-user React/Vite UI over FastAPI, with SQLite/SQLAlchemy, isolated backend-only LeetCode client, resumable sync, and CP-SAT recommendations; gate implementation by user approval after each phase. [project architecture]
 
 ## Notes
 - gotcha: recentAcSubmissionList returned 0 unauthenticated but 5 with cookies; empty public result does not mean no solves. [backend/check_leetcode_endpoints.py]
+- Merge: Set base path for Vite configuration
 
 ## Key files
 - `backend.app`

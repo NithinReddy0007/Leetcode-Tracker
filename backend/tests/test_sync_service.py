@@ -234,6 +234,54 @@ def test_rate_limit_retries_with_exponential_backoff() -> None:
         engine.dispose()
 
 
+def test_incremental_sync_scans_unordered_existing_rows_without_skipping_new() -> None:
+    client = FakeLeetCodeClient(
+        [question("two-sum", ("array", "Array"))],
+        [
+            submission("existing", "two-sum", "Accepted", 1735689600),
+            submission("new", "two-sum", "Accepted", 1735689700),
+        ],
+        solved_count=1,
+    )
+    service, engine = make_service(client)
+    try:
+        with create_session_factory(engine)() as session:
+            session.add(
+                SyncState(
+                    id=1,
+                    username="learner",
+                    catalog_complete=True,
+                    history_complete=True,
+                )
+            )
+            session.add(
+                Problem(
+                    slug="two-sum",
+                    title="Two Sum",
+                    difficulty="Easy",
+                    is_premium=False,
+                )
+            )
+            session.flush()
+            session.add(
+                Submission(
+                    id="existing",
+                    problem_slug="two-sum",
+                    submitted_at_utc=1735689600,
+                    status="Accepted",
+                )
+            )
+            session.commit()
+
+        result = service.sync("learner")
+        assert result.new_submissions == 1
+        with create_session_factory(engine)() as session:
+            assert session.scalar(select(func.count()).select_from(Submission)) == 2
+            assert session.get(Submission, "new") is not None
+    finally:
+        engine.dispose()
+
+
 def test_schema_migration_adds_sync_status_without_losing_existing_state() -> None:
     engine = create_database_engine("sqlite:///:memory:")
     with engine.begin() as connection:
