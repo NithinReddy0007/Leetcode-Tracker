@@ -52,9 +52,20 @@ _SYNC_LOCK = threading.Lock()
 _IN_PROGRESS_SYNC_STATUSES = {"queued", "catalog", "submissions", "incremental"}
 
 app = FastAPI(title="LeetCode Practice Logbook")
+cors_origins = {
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "https://nithinreddy0007.github.io",
+}
+extra_cors_origins = os.environ.get("CORS_ALLOWED_ORIGINS", "")
+cors_origins.update(
+    origin.strip()
+    for origin in extra_cors_origins.split(",")
+    if origin.strip()
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173"],
+    allow_origins=sorted(cors_origins),
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT"],
     allow_headers=["Content-Type"],

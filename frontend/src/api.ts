@@ -11,10 +11,19 @@ import type {
   TimelineProblem,
 } from './types'
 
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL as string | undefined
+)?.trim().replace(/\/+$/, '') ?? ''
+
+function apiUrl(path: string): string {
+  if (!API_BASE_URL) return path
+  return `${API_BASE_URL}${path}`
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
-    response = await fetch(path, {
+    response = await fetch(apiUrl(path), {
       ...init,
       headers: {
         Accept: 'application/json',

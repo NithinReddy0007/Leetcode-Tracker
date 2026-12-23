@@ -89,6 +89,18 @@ def test_json_and_csv_imports_are_idempotent_and_preserve_explicit_completion(
         engine.dispose()
 
 
+def test_hosted_cors_origin_is_allowed() -> None:
+    with TestClient(api.app) as client:
+        response = client.get(
+            "/api/health",
+            headers={"Origin": "https://nithinreddy0007.github.io"},
+        )
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == (
+            "https://nithinreddy0007.github.io"
+        )
+
+
 def test_create_target_marks_error_when_recommendation_fetch_fails(monkeypatch, tmp_path) -> None:
     engine = create_database_engine(f"sqlite:///{(tmp_path / 'target-error.db').as_posix()}")
     factory = create_session_factory(engine)

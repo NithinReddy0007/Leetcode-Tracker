@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import (
@@ -192,8 +194,14 @@ def _enable_sqlite_foreign_keys(dbapi_connection: Any, _: Any) -> None:
 
 def create_database_engine(url: str | None = None) -> Engine:
     if url is None:
-        DEFAULT_DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        url = f"sqlite:///{DEFAULT_DATABASE_PATH.as_posix()}"
+        sqlite_path = os.environ.get("SQLITE_PATH")
+        database_path = (
+            Path(sqlite_path).expanduser()
+            if sqlite_path
+            else DEFAULT_DATABASE_PATH
+        )
+        database_path.parent.mkdir(parents=True, exist_ok=True)
+        url = f"sqlite:///{database_path.as_posix()}"
     engine = create_engine(url, connect_args={"check_same_thread": False})
     event.listen(engine, "connect", _enable_sqlite_foreign_keys)
     return engine

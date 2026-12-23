@@ -378,6 +378,17 @@ def test_catalog_refresh_removes_stale_problem_topics() -> None:
         engine.dispose()
 
 
+def test_sqlite_path_environment_creates_persistent_database(tmp_path, monkeypatch) -> None:
+    from backend.app.database import create_database_engine
+
+    database_path = tmp_path / "persistent" / "leetcode.db"
+    monkeypatch.setenv("SQLITE_PATH", str(database_path))
+    engine = create_database_engine()
+    create_schema(engine)
+    assert database_path.exists()
+    engine.dispose()
+
+
 def test_schema_migration_adds_sync_status_without_losing_existing_state() -> None:
     engine = create_database_engine("sqlite:///:memory:")
     with engine.begin() as connection:

@@ -86,6 +86,37 @@ For frontend development, start the API with
 `python -m uvicorn backend.app.api:app --host 127.0.0.1 --port 8000`, then run
 `npm --prefix frontend run dev`. Vite proxies `/api` to the local backend.
 
+## Public GitHub Pages deployment
+
+GitHub Pages hosts only the frontend. The FastAPI backend is deployed separately
+on Railway:
+
+1. Create a Railway project from this GitHub repository.
+2. Add a persistent volume and mount it at `/data`.
+3. Set these Railway variables:
+
+   - `SQLITE_PATH=/data/leetcode.db`
+   - `LEETCODE_SESSION=<your LeetCode session cookie>`
+   - `LEETCODE_CSRF=<your LeetCode CSRF cookie>`
+   - `CORS_ALLOWED_ORIGINS=https://nithinreddy0007.github.io`
+
+4. Use the Dockerfile build. Railway will run one Uvicorn worker and the
+   `/api/health` health check.
+5. Copy the Railway HTTPS URL, for example
+   `https://leetcode-tracker-backend-production.up.railway.app`.
+6. In the GitHub repository, open Settings > Secrets and variables > Actions >
+   Variables. Add `VITE_API_BASE_URL` with that Railway origin only, no `/api`
+   suffix.
+7. Push to `main`. GitHub Actions builds the frontend with the Railway URL and
+   deploys it to `https://nithinreddy0007.github.io/Leetcode-Tracker/`.
+
+`VITE_API_BASE_URL` is build-time public configuration. Cookie values and
+credentials must exist only as Railway environment variables; they are never
+placed in frontend source or GitHub variables/secrets.
+
+For local development, leave `VITE_API_BASE_URL` unset. Vite continues proxying
+`/api` to `127.0.0.1:8000`, and `run.ps1` continues to work unchanged.
+
 ## Deployment limitation
 
 GitHub Pages hosts static files only. It cannot run FastAPI, SQLite, cookies,
