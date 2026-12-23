@@ -8,6 +8,10 @@
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite3
+backend/data/
+*.zip
 *.py[cod]
 __pycache__/
 .pytest_cache/

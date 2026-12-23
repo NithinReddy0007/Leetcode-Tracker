@@ -234,6 +234,52 @@ def test_rate_limit_retries_with_exponential_backoff() -> None:
         engine.dispose()
 
 
+def test_incremental_sync_stops_at_existing_newest_first_page(monkeypatch) -> None:
+    monkeypatch.setattr("backend.app.sync_service.SUBMISSION_PAGE_SIZE", 2)
+    client = FakeLeetCodeClient(
+        [question("two-sum", ("array", "Array"))],
+        [
+            submission("existing", "two-sum", "Accepted", 1735689700),
+            submission("older", "two-sum", "Accepted", 1735689600),
+        ],
+        solved_count=1,
+    )
+    service, engine = make_service(client)
+    try:
+        with create_session_factory(engine)() as session:
+            session.add(
+                SyncState(
+                    id=1,
+                    username="learner",
+                    catalog_complete=True,
+                    history_complete=True,
+                )
+            )
+            session.add(
+                Problem(
+                    slug="two-sum",
+                    title="Two Sum",
+                    difficulty="Easy",
+                    is_premium=False,
+                )
+            )
+            session.flush()
+            session.add(
+                Submission(
+                    id="existing",
+                    problem_slug="two-sum",
+                    submitted_at_utc=1735689700,
+                    status="Accepted",
+                )
+            )
+            session.commit()
+
+        result = service.sync("learner")
+        assert result.new_submissions == 0
+    finally:
+        engine.dispose()
+
+
 def test_incremental_sync_scans_unordered_existing_rows_without_skipping_new() -> None:
     client = FakeLeetCodeClient(
         [question("two-sum", ("array", "Array"))],
@@ -278,6 +324,56 @@ def test_incremental_sync_scans_unordered_existing_rows_without_skipping_new() -
         with create_session_factory(engine)() as session:
             assert session.scalar(select(func.count()).select_from(Submission)) == 2
             assert session.get(Submission, "new") is not None
+    finally:
+        engine.dispose()
+
+
+def test_catalog_refresh_removes_stale_problem_topics() -> None:
+    engine = create_database_engine("sqlite:///:memory:")
+    create_schema(engine)
+    factory = create_session_factory(engine)
+    try:
+        with factory() as session:
+            session.add_all([
+                Problem(
+                    slug="tagged-problem",
+                    title="Tagged",
+                    difficulty="Easy",
+                    is_premium=False,
+                ),
+                Topic(slug="array", name="Array"),
+                Topic(slug="string", name="String"),
+            ])
+            session.flush()
+            session.add_all([
+                ProblemTopic(problem_slug="tagged-problem", topic_slug="array"),
+                ProblemTopic(problem_slug="tagged-problem", topic_slug="string"),
+            ])
+            session.commit()
+
+            SyncService._store_catalog_page(
+                session,
+                [
+                    {
+                        "titleSlug": "tagged-problem",
+                        "title": "Tagged",
+                        "difficulty": "Easy",
+                        "paidOnly": False,
+                        "acRate": 50,
+                        "topicTags": [{"slug": "array", "name": "Array"}],
+                    }
+                ],
+            )
+            session.commit()
+
+            topics = set(
+                session.scalars(
+                    select(ProblemTopic.topic_slug).where(
+                        ProblemTopic.problem_slug == "tagged-problem"
+                    )
+                )
+            )
+            assert topics == {"array"}
     finally:
         engine.dispose()
 

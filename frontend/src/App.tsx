@@ -1003,6 +1003,8 @@ function PracticePage({
   useEffect(() => {
     let active = true
     const timer = window.setTimeout(() => {
+      setPreview(null)
+      setError('')
       setPreviewLoading(true)
       void api.preview(counts, selected, includePremium)
         .then((result) => {
@@ -1285,7 +1287,7 @@ function ResultsPage({
                     <button
                       className="text-button"
                       type="button"
-                      disabled={workingId === item.id}
+                      disabled={workingId !== null}
                       onClick={() => void onReplace(item.id)}
                     >
                       Replace
@@ -1293,7 +1295,7 @@ function ResultsPage({
                     <button
                       className="text-button"
                       type="button"
-                      disabled={workingId === item.id}
+                      disabled={workingId !== null}
                       onClick={() => void onDismiss(item.id)}
                     >
                       Dismiss
@@ -1302,6 +1304,7 @@ function ResultsPage({
                       <span className="visually-hidden">Rate this recommendation</span>
                       <select
                         value={item.feedback ?? ''}
+                        disabled={workingId !== null}
                         onChange={(event) => {
                           if (event.target.value) void onFeedback(item.id, event.target.value)
                         }}
@@ -1453,60 +1456,84 @@ function App() {
   const [workingId, setWorkingId] = useState<number | null>(null)
   const [practiceConcept, setPracticeConcept] = useState<string | undefined>()
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    return window.localStorage.getItem('theme') === 'dark' ? 'dark' : 'light'
+    try {
+      return window.localStorage.getItem('theme') === 'dark' ? 'dark' : 'light'
+    } catch {
+      return 'light'
+    }
   })
   const refreshSequence = useRef(0)
   const actionRunning = useRef(false)
   const closeDayPanel = useCallback(() => setSelectedDay(null), [])
 
-  const fetchTrackerData = useCallback(() => Promise.all([
-    api.profile(),
-    api.syncStatus(),
-    api.statistics(),
-    api.historyStrip(),
-    api.concepts(),
-    api.patterns(),
-    api.targets(),
-  ]), [])
+  const fetchTrackerData = useCallback(async () => {
+    const entries = await Promise.allSettled([
+      api.profile(),
+      api.syncStatus(),
+      api.statistics(),
+      api.historyStrip(),
+      api.concepts(),
+      api.patterns(),
+      api.targets(),
+    ])
+    const names = ['profile', 'sync status', 'statistics', 'history', 'concepts', 'patterns', 'targets']
+    const failures = entries
+      .map((entry, index) => entry.status === 'rejected'
+        ? `${names[index]}: ${entry.reason instanceof Error ? entry.reason.message : 'request failed'}`
+        : null)
+      .filter((message): message is string => message !== null)
+    const data = entries.map((entry) =>
+      entry.status === 'fulfilled' ? entry.value : null,
+    ) as [
+      Profile | null,
+      SyncStatus | null,
+      Statistics | null,
+      HistoryStrip | null,
+      Concept[] | null,
+      { patterns: PatternSummary[]; unlabelled_count: number } | null,
+      PracticeTarget[] | null,
+    ]
+    return { data, error: failures.length ? `Could not load ${failures.join('; ')}.` : '' }
+  }, [])
 
   const applyTrackerData = useCallback((
-    [nextProfile, nextStatus, nextStats, nextHistory, nextConcepts, nextPatterns, nextTargets]:
-      Awaited<ReturnType<typeof fetchTrackerData>>,
+    result: Awaited<ReturnType<typeof fetchTrackerData>>,
     targetId?: number,
   ) => {
-    setGlobalError('')
-    setProfile(nextProfile)
-    setSyncStatus(nextStatus)
-    setStats(nextStats)
-    setHistory(nextHistory)
-    setConcepts(nextConcepts)
-    setPatterns(nextPatterns.patterns)
-    setUnlabelledCount(nextPatterns.unlabelled_count)
-    setTargets(nextTargets)
-    setSelectedTarget(
-      (targetId ? nextTargets.find((target) => target.id === targetId) : undefined) ??
-        nextTargets.find((target) => target.status === 'active') ??
-        nextTargets[0] ??
-        null,
-    )
+    const [nextProfile, nextStatus, nextStats, nextHistory, nextConcepts, nextPatterns, nextTargets] =
+      result.data
+    setGlobalError(result.error)
+    if (nextProfile) setProfile(nextProfile)
+    if (nextStatus) setSyncStatus(nextStatus)
+    if (nextStats) setStats(nextStats)
+    if (nextHistory) setHistory(nextHistory)
+    if (nextConcepts) setConcepts(nextConcepts)
+    if (nextPatterns) {
+      setPatterns(nextPatterns.patterns)
+      setUnlabelledCount(nextPatterns.unlabelled_count)
+    }
+    if (nextTargets) {
+      setTargets(nextTargets)
+      setSelectedTarget(
+        (targetId ? nextTargets.find((target) => target.id === targetId) : undefined) ??
+          nextTargets.find((target) => target.status === 'active') ??
+          nextTargets[0] ??
+          null,
+      )
+    }
   }, [])
 
   const refresh = useCallback(async (targetId?: number) => {
     const sequence = ++refreshSequence.current
-    const data = await fetchTrackerData()
-    if (sequence === refreshSequence.current) applyTrackerData(data, targetId)
+    const result = await fetchTrackerData()
+    if (sequence === refreshSequence.current) applyTrackerData(result, targetId)
   }, [applyTrackerData, fetchTrackerData])
 
   useEffect(() => {
     let active = true
     fetchTrackerData()
-        .then((data) => {
-          if (active) applyTrackerData(data)
-        })
-        .catch((reason: unknown) => {
-          if (active) {
-            setGlobalError(reason instanceof Error ? reason.message : 'Could not load tracker data.')
-          }
+        .then((result) => {
+          if (active) applyTrackerData(result)
         })
         .finally(() => {
           if (active) setLoading(false)
@@ -1518,13 +1545,18 @@ function App() {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
-    window.localStorage.setItem('theme', theme)
+    try {
+      window.localStorage.setItem('theme', theme)
+    } catch {
+      // Storage can be unavailable in private or restricted browser contexts.
+    }
   }, [theme])
 
   const syncRunning = ['queued', 'catalog', 'submissions', 'incremental'].includes(syncStatus.status)
   useEffect(() => {
     if (!syncRunning) return
     let pollCount = 0
+    let consecutiveFailures = 0
     let active = true
     const timer = window.setInterval(() => {
       if (!active) return
@@ -1538,12 +1570,19 @@ function App() {
             window.clearInterval(timer)
             void refresh()
           }
+          consecutiveFailures = 0
         })
         .catch((reason: unknown) => {
           if (!active) return
-          setGlobalError(reason instanceof Error ? reason.message : 'Could not read sync status.')
-          active = false
-          window.clearInterval(timer)
+          consecutiveFailures += 1
+          if (consecutiveFailures >= 3) {
+            active = false
+            window.clearInterval(timer)
+            setSyncStatus({ status: 'error', error: 'Could not read sync status after repeated retries.' })
+            setGlobalError(reason instanceof Error ? reason.message : 'Could not read sync status.')
+          } else {
+            setGlobalError('Could not read sync status. Retrying...')
+          }
         })
       if (pollCount >= 500) {
         active = false
@@ -1616,8 +1655,16 @@ function App() {
     try {
       const target = await api.createTarget(value)
       setSelectedTarget(target)
-      await refresh()
       setPage('results')
+      try {
+        await refresh(target.id)
+      } catch (refreshReason) {
+        setGlobalError(
+          refreshReason instanceof Error
+            ? `Target created, but tracker refresh failed: ${refreshReason.message}`
+            : 'Target created, but tracker refresh failed.',
+        )
+      }
     } catch (reason) {
       setGlobalError(reason instanceof Error ? reason.message : 'Could not generate recommendations.')
     } finally {

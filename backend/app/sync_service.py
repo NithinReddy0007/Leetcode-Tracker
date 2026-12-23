@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Callable, Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -132,6 +132,7 @@ class SyncService:
         problem_rows: dict[str, dict[str, Any]] = {}
         topic_rows: dict[str, dict[str, str]] = {}
         problem_topic_rows: set[tuple[str, str]] = set()
+        desired_topics_by_problem: dict[str, set[str]] = {}
 
         for question in questions:
             slug = question.get("titleSlug")
@@ -148,6 +149,7 @@ class SyncService:
                     question.get("acRate")
                 ),
             }
+            desired_topics_by_problem.setdefault(slug, set())
             tags = question.get("topicTags", [])
             if not isinstance(tags, list):
                 raise LeetCodeAPIError("Problem catalog returned invalid topic tags")
@@ -164,6 +166,7 @@ class SyncService:
                         "name": topic_name,
                     }
                     problem_topic_rows.add((slug, topic_slug))
+                    desired_topics_by_problem.setdefault(slug, set()).add(topic_slug)
 
         if problem_rows:
             statement = sqlite_insert(Problem).values(list(problem_rows.values()))
@@ -199,6 +202,22 @@ class SyncService:
                     index_elements=[ProblemTopic.problem_slug, ProblemTopic.topic_slug]
                 )
             )
+        for problem_slug, desired_topics in desired_topics_by_problem.items():
+            existing_topics = set(
+                session.scalars(
+                    select(ProblemTopic.topic_slug).where(
+                        ProblemTopic.problem_slug == problem_slug
+                    )
+                )
+            )
+            stale_topics = existing_topics - desired_topics
+            if stale_topics:
+                session.execute(
+                    delete(ProblemTopic).where(
+                        ProblemTopic.problem_slug == problem_slug,
+                        ProblemTopic.topic_slug.in_(stale_topics),
+                    )
+                )
 
     @staticmethod
     def _store_submissions(session: Session, submissions: list[dict[str, Any]]) -> int:
@@ -340,9 +359,47 @@ class SyncService:
                     "Incremental submission pagination made no progress"
                 )
 
-            inserted += self._store_submissions(session, submissions)
+            timestamps: list[int] = []
+            for item in submissions:
+                if not isinstance(item, dict):
+                    raise LeetCodeAPIError("Submission page contains an invalid entry")
+                try:
+                    timestamps.append(int(item.get("timestamp")))
+                except (TypeError, ValueError):
+                    raise LeetCodeAPIError(
+                        "Submission page contains an invalid timestamp"
+                    )
+            newest_first = all(
+                left >= right
+                for left, right in zip(timestamps, timestamps[1:])
+            )
+
+            page_to_store = submissions
+            found_boundary = False
+            if newest_first:
+                ids = [
+                    str(item["id"])
+                    for item in submissions
+                    if isinstance(item, dict) and item.get("id") is not None
+                ]
+                existing = set(
+                    session.scalars(
+                        select(Submission.id).where(Submission.id.in_(ids))
+                    )
+                ) if ids else set()
+                page_to_store = []
+                for item in submissions:
+                    submission_id = item.get("id")
+                    if submission_id is not None and str(submission_id) in existing:
+                        found_boundary = True
+                        break
+                    page_to_store.append(item)
+                if not page_to_store and existing:
+                    break
+
+            inserted += self._store_submissions(session, page_to_store)
             session.commit()
-            if not has_next:
+            if found_boundary or not has_next:
                 break
             offset += len(submissions)
             self.sleep(0.25)

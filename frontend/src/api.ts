@@ -28,9 +28,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     )
   }
   const contentType = response.headers.get('content-type') ?? ''
-  const payload = contentType.includes('application/json')
-    ? await response.json().catch(() => null)
-    : null
+  let payload: any = null
+  let textBody = ''
+  if (contentType.includes('application/json')) {
+    payload = await response.json().catch(() => null)
+  } else {
+    textBody = await response.text().catch(() => '')
+  }
   if (!response.ok) {
     const detail = payload?.detail
     const shortages = detail?.shortages as Record<
@@ -50,7 +54,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         ? detail
         : typeof detail?.message === 'string'
           ? `${detail.message}${shortageMessage ? ` ${shortageMessage}.` : ''}`
-          : `Request failed (${response.status})`
+          : textBody.trim()
+            ? textBody.trim()
+            : `Request failed (${response.status})`
     throw new Error(message)
   }
   if (payload === null) {
