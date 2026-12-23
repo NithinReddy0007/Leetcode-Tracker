@@ -44,6 +44,31 @@ def test_http_errors_are_reported() -> None:
         client.close()
 
 
+def test_http_status_survives_non_json_auth_error() -> None:
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(403, text="<html>Login required</html>")
+    )
+    client = LeetCodeClient(transport=transport)
+    try:
+        with pytest.raises(LeetCodeAPIError) as error:
+            client.query("query { viewer { username } }", {})
+    finally:
+        client.close()
+
+    assert error.value.status_code == 403
+
+
+def test_graphql_auth_error_preserves_http_status() -> None:
+    client = make_client({"errors": [{"message": "Unauthorized"}]}, status_code=403)
+    try:
+        with pytest.raises(LeetCodeAPIError) as error:
+            client.get_question_counts()
+    finally:
+        client.close()
+
+    assert error.value.status_code == 403
+
+
 def test_authenticated_query_sends_cookie_and_csrf_header() -> None:
     requests: list[httpx.Request] = []
     transport = httpx.MockTransport(

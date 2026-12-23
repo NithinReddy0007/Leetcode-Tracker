@@ -94,6 +94,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(value),
     }),
+  importHistory: (content: string, isCsv: boolean, historyComplete: boolean) =>
+    request<{
+      inserted_submissions: number
+      total_submissions: number
+      history_complete: boolean
+      account_start_date: string | null
+      account_start_date_source: string | null
+    }>(`/api/import?history_complete=${historyComplete}`, {
+      method: 'POST',
+      headers: { 'Content-Type': isCsv ? 'text/csv' : 'application/json' },
+      body: content,
+    }),
   replace: (targetId: number, recommendationId: number) =>
     request<Target>(
       `/api/targets/${targetId}/recommendations/${recommendationId}/replace`,

@@ -89,7 +89,7 @@ def question(slug: str, *topics: tuple[str, str]) -> dict[str, object]:
     return {
         "title": slug.replace("-", " ").title(),
         "titleSlug": slug,
-        "difficulty": "Easy",
+        "difficulty": "EASY",
         "paidOnly": False,
         "topicTags": [{"slug": slug, "name": name} for slug, name in topics],
     }
@@ -173,6 +173,7 @@ def test_first_sync_incremental_sync_and_duplicate_prevention(
 
         with create_session_factory(engine)() as session:
             assert session.scalar(select(func.count()).select_from(Problem)) == 3
+            assert session.get(Problem, "two-sum").difficulty == "Easy"
             assert session.scalar(select(func.count()).select_from(Topic)) == 3
             assert session.scalar(
                 select(func.count()).select_from(ProblemTopic)
@@ -257,11 +258,21 @@ def test_schema_migration_adds_sync_status_without_losing_existing_state() -> No
                 "VALUES (1, 'learner', 'Asia/Kolkata')"
             )
         )
+        connection.execute(
+            text(
+                "INSERT INTO problems (slug, title, difficulty, is_premium) "
+                "VALUES ('legacy-medium', 'Legacy Medium', 'MEDIUM', 0)"
+            )
+        )
 
     create_schema(engine)
     with engine.connect() as connection:
         row = connection.execute(
             text("SELECT username, sync_status FROM sync_state WHERE id = 1")
         ).one()
+        difficulty = connection.execute(
+            text("SELECT difficulty FROM problems WHERE slug = 'legacy-medium'")
+        ).scalar_one()
     assert row == ("learner", "not_started")
+    assert difficulty == "Medium"
     engine.dispose()

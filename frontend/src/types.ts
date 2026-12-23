@@ -76,7 +76,7 @@ export interface TimelineProblem {
   slug: string
   title: string
   difficulty: Difficulty | 'Unknown'
-  patterns: { slug: string; source: string }[]
+  patterns: { slug: string; source: string; confidence?: number }[]
   attempts: {
     status: string
     language: string | null
@@ -105,7 +105,7 @@ export interface ProblemSummary {
   title: string
   difficulty: Difficulty | 'Unknown'
   is_premium: boolean
-  patterns: { slug: string; source: string }[]
+  patterns: { slug: string; source: string; confidence?: number }[]
 }
 
 export interface Recommendation {

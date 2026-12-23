@@ -22,7 +22,7 @@ import {
   Target,
   X,
 } from 'lucide-react'
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api'
 import type {
   Concept,
@@ -51,6 +51,7 @@ const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = 
 ]
 
 const difficultyOrder: Difficulty[] = ['Easy', 'Medium', 'Hard']
+const CURRENT_YEAR = new Date().getFullYear()
 
 function formatDate(value: string | null | undefined): string {
   if (!value) return 'Not practised'
@@ -181,6 +182,28 @@ function DayPanel({
   const [editing, setEditing] = useState<string | null>(null)
   const [selectedPatterns, setSelectedPatterns] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
+  const panelRef = useRef<HTMLElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    let active = true
+    api.timelineDay(day)
+      .then((response) => {
+        if (active) {
+          setProblems(response.problems)
+          setLoading(false)
+        }
+      })
+      .catch((reason: unknown) => {
+        if (active) {
+          setError(reason instanceof Error ? reason.message : 'Could not load this day.')
+          setLoading(false)
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [day])
 
   const loadDay = useCallback(async () => {
     setLoading(true)
@@ -196,8 +219,34 @@ function DayPanel({
   }, [day])
 
   useEffect(() => {
-    void loadDay()
-  }, [loadDay])
+    const previousFocus = document.activeElement as HTMLElement | null
+    closeRef.current?.focus()
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose()
+        return
+      }
+      if (event.key !== 'Tab' || !panelRef.current) return
+      const focusable = panelRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled])',
+      )
+      if (!focusable.length) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      window.setTimeout(() => previousFocus?.focus(), 0)
+    }
+  }, [onClose])
 
   const startEditing = (problem: TimelineProblem) => {
     setEditing(problem.slug)
@@ -222,6 +271,7 @@ function DayPanel({
   return (
     <div className="panel-backdrop" role="presentation" onMouseDown={onClose}>
       <aside
+        ref={panelRef}
         className="day-panel"
         role="dialog"
         aria-modal="true"
@@ -233,7 +283,13 @@ function DayPanel({
             <p className="muted small">Submission day</p>
             <h2 id="day-panel-title">{formatDate(day)}</h2>
           </div>
-          <button className="icon-button" type="button" aria-label="Close day details" onClick={onClose}>
+          <button
+            ref={closeRef}
+            className="icon-button"
+            type="button"
+            aria-label="Close day details"
+            onClick={onClose}
+          >
             <X size={18} />
           </button>
         </div>
@@ -264,7 +320,11 @@ function DayPanel({
                 <div className="chip-row">
                   {problem.patterns.length ? (
                     problem.patterns.map((pattern) => (
-                      <span className="tag" key={pattern.slug}>
+                      <span
+                        className="tag"
+                        key={pattern.slug}
+                        title={`${pattern.source.replaceAll('_', ' ')} · confidence ${pattern.confidence ?? 'unknown'}`}
+                      >
                         {patterns.find((item) => item.slug === pattern.slug)?.name ?? pattern.slug}
                       </span>
                     ))
@@ -447,6 +507,8 @@ function SyncProgress({ status }: { status: SyncStatus }) {
             ? 'Sync queued'
             : status.status === 'complete'
               ? 'Sync complete'
+              : status.status === 'imported'
+                ? 'History imported'
               : status.status === 'auth_error'
                 ? 'Cookies expired or rejected'
                 : status.status === 'error'
@@ -918,6 +980,7 @@ function PracticePage({
   working,
 }: {
   concepts: Concept[]
+  initialConcept?: string
   onGenerate: (value: {
     easy_count: number
     medium_count: number
@@ -928,16 +991,14 @@ function PracticePage({
   working: boolean
 }) {
   const [counts, setCounts] = useState({ easy_count: 0, medium_count: 3, hard_count: 0 })
-  const [selected, setSelected] = useState<string[]>([])
+  const [selected, setSelected] = useState<string[]>(() =>
+    initialConcept ? [initialConcept] : [],
+  )
   const [search, setSearch] = useState('')
   const [includePremium, setIncludePremium] = useState(false)
   const [preview, setPreview] = useState<RecommendationPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [error, setError] = useState('')
-
-  useEffect(() => {
-    if (initialConcept) setSelected([initialConcept])
-  }, [initialConcept])
 
   useEffect(() => {
     let active = true
@@ -1117,6 +1178,7 @@ function PracticePage({
 function ResultsPage({
   target,
   concepts,
+  patternNames,
   onReplace,
   onDismiss,
   onFeedback,
@@ -1124,6 +1186,7 @@ function ResultsPage({
 }: {
   target: PracticeTarget | null
   concepts: Concept[]
+  patternNames: PatternSummary[]
   onReplace: (recommendationId: number) => Promise<void>
   onDismiss: (recommendationId: number) => Promise<void>
   onFeedback: (recommendationId: number, feedback: string) => Promise<void>
@@ -1190,7 +1253,13 @@ function ResultsPage({
                     <div className="chip-row">
                       {item.problem.patterns.length ? (
                         item.problem.patterns.map((pattern) => (
-                          <span className="tag" key={pattern.slug}>{pattern.slug.replaceAll('-', ' ')}</span>
+                          <span
+                            className="tag"
+                            key={pattern.slug}
+                            title={`${pattern.source.replaceAll('_', ' ')} · confidence ${pattern.confidence ?? 'unknown'}`}
+                          >
+                            {patternNames.find((item) => item.slug === pattern.slug)?.name ?? pattern.slug}
+                          </span>
                         ))
                       ) : (
                         <span className="muted small">Unlabelled</span>
@@ -1294,6 +1363,76 @@ function HistoryPage({
   )
 }
 
+function ImportPanel({ onImported }: { onImported: () => Promise<void> }) {
+  const [file, setFile] = useState<File | null>(null)
+  const [historyComplete, setHistoryComplete] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+
+  const submit = async () => {
+    if (!file) return
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const content = await file.text()
+      const result = await api.importHistory(
+        content,
+        file.name.toLowerCase().endsWith('.csv'),
+        historyComplete,
+      )
+      setMessage(
+        `Imported ${result.inserted_submissions} new submissions. Database now has ${result.total_submissions}.`,
+      )
+      await onImported()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not import this file.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="section-block">
+      <h2>Import submission history</h2>
+      <p className="muted">
+        Import JSON or CSV when cookie-based sync is unavailable. Duplicate submission IDs are ignored.
+      </p>
+      <div className="import-controls">
+        <input
+          type="file"
+          accept=".json,.csv,application/json,text/csv"
+          aria-label="Choose a JSON or CSV submission export"
+          onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+        />
+        <label className="check-option">
+          <input
+            type="checkbox"
+            checked={historyComplete}
+            onChange={(event) => setHistoryComplete(event.target.checked)}
+          />
+          This file contains my full submission history
+        </label>
+        <button
+          className="button button-secondary"
+          type="button"
+          disabled={!file || busy}
+          onClick={() => void submit()}
+        >
+          {busy ? 'Importing' : 'Import file'}
+        </button>
+      </div>
+      <p className="muted small">
+        Confirm full history only when export is complete. Unknown problems need title, difficulty,
+        and premium status in JSON metadata.
+      </p>
+      {message && <p className="status-good" role="status">{message}</p>}
+      {error && <p className="inline-error" role="alert">{error}</p>}
+    </section>
+  )
+}
+
 function App() {
   const [page, setPage] = useState<Page>('dashboard')
   const [profile, setProfile] = useState<Profile | null>(null)
@@ -1306,8 +1445,7 @@ function App() {
   const [selectedTarget, setSelectedTarget] = useState<PracticeTarget | null>(null)
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({ status: 'not_started' })
   const [timeline, setTimeline] = useState<Timeline | null>(null)
-  const [timelineLoading, setTimelineLoading] = useState(false)
-  const [year, setYear] = useState(new Date().getFullYear())
+  const [year, setYear] = useState(CURRENT_YEAR)
   const [selectedDay, setSelectedDay] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [globalError, setGlobalError] = useState('')
@@ -1317,19 +1455,24 @@ function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return window.localStorage.getItem('theme') === 'dark' ? 'dark' : 'light'
   })
+  const closeDayPanel = useCallback(() => setSelectedDay(null), [])
 
-  const refresh = useCallback(async (targetId?: number) => {
+  const fetchTrackerData = useCallback(() => Promise.all([
+    api.profile(),
+    api.syncStatus(),
+    api.statistics(),
+    api.historyStrip(),
+    api.concepts(),
+    api.patterns(),
+    api.targets(),
+  ]), [])
+
+  const applyTrackerData = useCallback((
+    [nextProfile, nextStatus, nextStats, nextHistory, nextConcepts, nextPatterns, nextTargets]:
+      Awaited<ReturnType<typeof fetchTrackerData>>,
+    targetId?: number,
+  ) => {
     setGlobalError('')
-    const [nextProfile, nextStatus, nextStats, nextHistory, nextConcepts, nextPatterns, nextTargets] =
-      await Promise.all([
-        api.profile(),
-        api.syncStatus(),
-        api.statistics(),
-        api.historyStrip(),
-        api.concepts(),
-        api.patterns(),
-        api.targets(),
-      ])
     setProfile(nextProfile)
     setSyncStatus(nextStatus)
     setStats(nextStats)
@@ -1346,13 +1489,28 @@ function App() {
     )
   }, [])
 
+  const refresh = useCallback(async (targetId?: number) => {
+    applyTrackerData(await fetchTrackerData(), targetId)
+  }, [applyTrackerData, fetchTrackerData])
+
   useEffect(() => {
-    void refresh()
-      .catch((reason: unknown) => {
-        setGlobalError(reason instanceof Error ? reason.message : 'Could not load tracker data.')
-      })
-      .finally(() => setLoading(false))
-  }, [refresh])
+    let active = true
+    fetchTrackerData()
+        .then((data) => {
+          if (active) applyTrackerData(data)
+        })
+        .catch((reason: unknown) => {
+          if (active) {
+            setGlobalError(reason instanceof Error ? reason.message : 'Could not load tracker data.')
+          }
+        })
+        .finally(() => {
+          if (active) setLoading(false)
+        })
+    return () => {
+        active = false
+    }
+  }, [applyTrackerData, fetchTrackerData])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -1379,13 +1537,11 @@ function App() {
 
   useEffect(() => {
     if (page !== 'timeline') return
-    setTimelineLoading(true)
     void api.timeline(year)
       .then(setTimeline)
       .catch((reason: unknown) =>
         setGlobalError(reason instanceof Error ? reason.message : 'Could not load timeline.'),
       )
-      .finally(() => setTimelineLoading(false))
   }, [page, year])
 
   const handleSaveProfile = async (value: {
@@ -1470,7 +1626,15 @@ function App() {
       <main className="setup-shell">
         {globalError && <p className="inline-error" role="alert">{globalError}</p>}
         <SetupForm
-          profile={profile ?? { configured: false, username: null, cookies_configured: false }}
+          profile={
+            profile ?? {
+              configured: false,
+              username: null,
+              cookies_configured: false,
+              account_start_date: null,
+              timezone_name: 'Asia/Kolkata',
+            }
+          }
           onSave={handleSaveProfile}
           onSync={startSync}
           syncStatus={syncStatus}
@@ -1480,7 +1644,7 @@ function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" inert={selectedDay !== null}>
       <aside className="sidebar">
         <div className="brand-mark" aria-label="LeetCode practice logbook">LC</div>
         <nav aria-label="Main navigation">
@@ -1550,7 +1714,7 @@ function App() {
           {page === 'timeline' && (
             <TimelinePage
               timeline={timeline}
-              loading={timelineLoading}
+              loading={timeline === null || timeline.year !== year}
               year={year}
               onYear={setYear}
               onSelectDay={setSelectedDay}
@@ -1576,6 +1740,7 @@ function App() {
             <ResultsPage
               target={selectedTarget}
               concepts={concepts}
+              patternNames={patterns}
               workingId={workingId}
               onReplace={(id) => updateTargetAction(id, 'replace')}
               onDismiss={(id) => updateTargetAction(id, 'dismiss')}
@@ -1594,33 +1759,39 @@ function App() {
           )}
           {page === 'settings' && (
             <div className="settings-layout">
-              <SetupForm
-                profile={profile}
-                onSave={handleSaveProfile}
-                onSync={startSync}
-                syncStatus={syncStatus}
-              />
-              <section className="section-block">
-                <h2>Pattern labels</h2>
-                <p className="muted">
-                  Labels come from the editable taxonomy and LeetCode topic tags.
-                  Unlabelled problems stay unlabelled.
-                </p>
-                <p>{unlabelledCount} problems are unlabelled.</p>
-                <button className="button button-secondary" type="button" onClick={() => setPage('timeline')}>
-                  Review labels from timeline
-                </button>
-              </section>
+              <div className="page-stack">
+                <SetupForm
+                  profile={profile}
+                  onSave={handleSaveProfile}
+                  onSync={startSync}
+                  syncStatus={syncStatus}
+                />
+                <ImportPanel onImported={refresh} />
+              </div>
+              <div className="page-stack">
+                <section className="section-block">
+                  <h2>Pattern labels</h2>
+                  <p className="muted">
+                    Labels come from the editable taxonomy and LeetCode topic tags.
+                    Unlabelled problems stay unlabelled.
+                  </p>
+                  <p>{unlabelledCount} problems are unlabelled.</p>
+                  <button className="button button-secondary" type="button" onClick={() => setPage('timeline')}>
+                    Review labels from timeline
+                  </button>
+                </section>
+              </div>
             </div>
           )}
         </main>
       </div>
       {selectedDay && (
         <DayPanel
+          key={selectedDay}
           day={selectedDay}
           patterns={patterns}
           timezone={profile.timezone_name ?? 'Asia/Kolkata'}
-          onClose={() => setSelectedDay(null)}
+          onClose={closeDayPanel}
           onRefresh={refresh}
         />
       )}

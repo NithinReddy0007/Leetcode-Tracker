@@ -105,7 +105,8 @@ class LeetCodeClient:
         except ValueError as exc:
             if response.is_error:
                 raise LeetCodeAPIError(
-                    f"LeetCode returned HTTP {response.status_code} with non-JSON body"
+                    f"LeetCode returned HTTP {response.status_code} with non-JSON body",
+                    status_code=response.status_code,
                 ) from exc
             raise LeetCodeAPIError("LeetCode returned invalid JSON") from exc
 
@@ -117,7 +118,10 @@ class LeetCodeClient:
                 if isinstance(error, dict)
             ]
             detail = "; ".join(messages) or "Invalid GraphQL response"
-            raise LeetCodeAPIError(f"LeetCode GraphQL error: {detail}")
+            raise LeetCodeAPIError(
+                f"LeetCode GraphQL error: {detail}",
+                status_code=response.status_code if response.is_error else None,
+            )
 
         if response.is_error:
             raise LeetCodeAPIError(

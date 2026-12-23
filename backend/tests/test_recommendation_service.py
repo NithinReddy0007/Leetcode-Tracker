@@ -108,3 +108,88 @@ def test_empty_history_yields_no_default_concepts() -> None:
     with factory() as session:
         assert service._effective_concepts(session, [], {}, {}) == []
     engine.dispose()
+
+
+def test_preview_counts_uppercase_catalog_difficulties() -> None:
+    from backend.app.database import Problem, ProblemTopic, Topic
+
+    engine = create_database_engine("sqlite:///:memory:")
+    create_schema(engine)
+    factory = create_session_factory(engine)
+    service = RecommendationService(factory, client=object())  # type: ignore[arg-type]
+    with factory() as session:
+        session.add(Topic(slug="array", name="Array"))
+        session.add(
+            Problem(
+                slug="medium-array",
+                title="Medium Array",
+                difficulty="MEDIUM",
+                is_premium=False,
+            )
+        )
+        session.flush()
+        session.add(ProblemTopic(problem_slug="medium-array", topic_slug="array"))
+        session.commit()
+
+        preview = service.preview(
+            selected_concepts=["array"],
+            difficulty_counts={"Easy": 0, "Medium": 1, "Hard": 0},
+        )
+
+    assert preview["available"]["Medium"]["available"] == 1
+    assert preview["shortages"]["Medium"] == 0
+    engine.dispose()
+
+
+def test_candidate_pool_caps_each_difficulty_before_cp_sat() -> None:
+    from backend.app.database import Problem, ProblemTopic, Topic
+
+    class FakeClient:
+        def query(self, _query, variables):
+            return {
+                f"q{index}": {
+                    "content": "<p>Return the array result.</p>",
+                    "similarQuestions": "[]",
+                    "acRate": 50,
+                }
+                for index, _ in enumerate(variables.values())
+            }
+
+    engine = create_database_engine("sqlite:///:memory:")
+    create_schema(engine)
+    factory = create_session_factory(engine)
+    service = RecommendationService(factory, FakeClient())  # type: ignore[arg-type]
+    with factory() as session:
+        session.add(Topic(slug="array", name="Array"))
+        session.flush()
+        problem_rows = []
+        for index in range(200):
+            slug = f"problem-{index}"
+            problem_rows.append(
+                Problem(
+                    slug=slug,
+                    title=f"Problem {index}",
+                    difficulty="EASY",
+                    is_premium=False,
+                )
+            )
+        session.add_all(problem_rows)
+        session.flush()
+        session.add_all(
+            [
+                ProblemTopic(problem_slug=problem.slug, topic_slug="array")
+                for problem in problem_rows
+            ]
+        )
+        session.commit()
+        candidates, available, _, _ = service._fetch_profile_data(
+            session,
+            ["array"],
+            {"Easy": 1, "Medium": 0, "Hard": 0},
+            False,
+            set(),
+        )
+    assert len(candidates) == 120
+    assert available["Easy"]["available"] == 200
+    assert {candidate.difficulty for candidate in candidates} == {"Easy"}
+    engine.dispose()

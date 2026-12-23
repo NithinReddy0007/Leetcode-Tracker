@@ -1,8 +1,8 @@
-@import '@fontsource/ibm-plex-sans/400.css';
-@import '@fontsource/ibm-plex-sans/500.css';
-@import '@fontsource/ibm-plex-sans/600.css';
-@import '@fontsource/ibm-plex-sans-condensed/500.css';
-@import '@fontsource/ibm-plex-sans-condensed/600.css';
+@import '@fontsource/ibm-plex-sans/latin-400.css';
+@import '@fontsource/ibm-plex-sans/latin-500.css';
+@import '@fontsource/ibm-plex-sans/latin-600.css';
+@import '@fontsource/ibm-plex-sans-condensed/latin-500.css';
+@import '@fontsource/ibm-plex-sans-condensed/latin-600.css';
 @import 'tailwindcss';
 
 :root {
@@ -694,18 +694,18 @@ code {
 }
 
 .calendar-day[data-level='1'] {
-  border-color: var(--easy);
-  background: color-mix(in srgb, var(--easy) 35%, var(--surface));
+  border-color: var(--action);
+  background: color-mix(in srgb, var(--action) 28%, var(--surface));
 }
 
 .calendar-day[data-level='2'] {
-  border-color: var(--easy);
-  background: color-mix(in srgb, var(--easy) 65%, var(--surface));
+  border-color: var(--action);
+  background: color-mix(in srgb, var(--action) 58%, var(--surface));
 }
 
 .calendar-day[data-level='3'] {
-  border-color: var(--easy);
-  background: var(--easy);
+  border-color: var(--action);
+  background: var(--action);
 }
 
 .calendar-week-labels {
@@ -808,26 +808,36 @@ code {
   display: inline-flex;
   min-height: 22px;
   align-items: center;
+  gap: 5px;
   padding: 1px 7px;
-  border: 1px solid currentColor;
+  border: 1px solid var(--line);
   border-radius: 4px;
   background: transparent;
-  color: var(--muted);
+  color: var(--text);
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
 }
 
+.difficulty-badge::before {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--difficulty-color, var(--muted));
+  content: '';
+}
+
 .difficulty-badge.difficulty-easy {
-  color: var(--easy);
+  --difficulty-color: var(--easy);
 }
 
 .difficulty-badge.difficulty-medium {
-  color: var(--medium);
+  --difficulty-color: var(--medium);
 }
 
 .difficulty-badge.difficulty-hard {
-  color: var(--hard);
+  --difficulty-color: var(--hard);
 }
 
 .practice-layout {
@@ -1130,6 +1140,18 @@ code {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(250px, 360px);
   gap: 36px;
+}
+
+.import-controls {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  margin: 16px 0 10px;
+}
+
+.import-controls input[type='file'] {
+  max-width: 100%;
+  color: var(--muted);
 }
 
 .panel-backdrop {

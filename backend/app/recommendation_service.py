@@ -17,6 +17,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.database import (
+    PatternLabel,
     Problem,
     ProblemTextFeatures,
     ProblemTopic,
@@ -27,11 +28,11 @@ from backend.app.database import (
     TargetConcept,
     Topic,
 )
+from backend.app.difficulty import DIFFICULTIES, normalize_difficulty
 from backend.app.leetcode_client import LeetCodeAPIError, LeetCodeClient
 
 CONFIG_PATH = Path(__file__).with_name("recommendation_config.json")
 FEATURE_BATCH_QUERY_FIELDS = "titleSlug content similarQuestions acRate"
-DIFFICULTIES = ("Easy", "Medium", "Hard")
 STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
     "in", "is", "it", "of", "on", "or", "that", "the", "this", "to",
@@ -309,6 +310,7 @@ class RecommendationService:
         ).all()
         solved_times = {slug: timestamp for slug, timestamp in accepted_rows}
         solved_slugs = set(solved_times)
+        solved_order = sorted(solved_times, key=solved_times.get, reverse=True)
         problem_rows = list(session.scalars(select(Problem)))
         tags_by_problem: dict[str, set[str]] = defaultdict(set)
         for slug, tag in session.execute(
@@ -332,7 +334,8 @@ class RecommendationService:
             available[difficulty] = {
                 "requested": difficulty_counts[difficulty],
                 "available": sum(
-                    problem.difficulty == difficulty for problem in eligible
+                    normalize_difficulty(problem.difficulty) == difficulty
+                    for problem in eligible
                 ),
             }
         shortages = {
@@ -368,6 +371,13 @@ class RecommendationService:
             for pattern_slug in labels_by_problem.get(slug, set()):
                 pattern_profile[pattern_slug] += recency
         max_pattern_weight = max(pattern_profile.values(), default=0.0)
+        feedback_by_slug: dict[str, str] = {}
+        for slug, feedback in session.execute(
+            select(Recommendation.problem_slug, Recommendation.feedback)
+            .where(Recommendation.feedback.isnot(None))
+            .order_by(Recommendation.id)
+        ):
+            feedback_by_slug[slug] = feedback
 
         solved_topics = {
             topic for slug in solved_slugs for topic in tags_by_problem.get(slug, set())
@@ -384,18 +394,19 @@ class RecommendationService:
 
         difficulty_rates: dict[str, list[float]] = defaultdict(list)
         for problem in problem_rows:
-            if problem.slug in solved_slugs and problem.acceptance_rate is not None:
-                difficulty_rates[problem.difficulty].append(problem.acceptance_rate)
+            difficulty = normalize_difficulty(problem.difficulty)
+            if (
+                problem.slug in solved_slugs
+                and problem.acceptance_rate is not None
+                and difficulty is not None
+            ):
+                difficulty_rates[difficulty].append(problem.acceptance_rate)
         median_rates = {
             difficulty: sorted(rates)[len(rates) // 2]
             for difficulty, rates in difficulty_rates.items()
             if rates
         }
 
-        per_group = max(
-            int(config["candidate_pool_per_difficulty"]),
-            max(difficulty_counts.values(), default=0) * 4,
-        )
         prelim_by_slug: dict[str, float] = {}
         for problem in eligible:
             tags = tags_by_problem.get(problem.slug, set())
@@ -418,7 +429,7 @@ class RecommendationService:
                 if max_pattern_weight
                 else 0
             )
-            median_rate = median_rates.get(problem.difficulty)
+            median_rate = median_rates.get(normalize_difficulty(problem.difficulty))
             difficulty_score = (
                 min(
                     max(
@@ -448,15 +459,27 @@ class RecommendationService:
         for difficulty, requested in difficulty_counts.items():
             if requested <= 0:
                 continue
+            groups = []
             for concept in concepts:
                 group = [
                     problem
                     for problem in eligible
-                    if problem.difficulty == difficulty
+                    if normalize_difficulty(problem.difficulty) == difficulty
                     and concept in tags_by_problem.get(problem.slug, set())
                 ]
                 group.sort(key=lambda problem: prelim_by_slug[problem.slug], reverse=True)
-                shortlist.update(problem.slug for problem in group[:per_group])
+                groups.append(group)
+            pool_limit = max(
+                int(config["candidate_pool_per_difficulty"]), requested * 4
+            )
+            selected_for_difficulty: set[str] = set()
+            for rank in range(max((len(group) for group in groups), default=0)):
+                for group in groups:
+                    if len(selected_for_difficulty) >= pool_limit:
+                        break
+                    if rank < len(group):
+                        selected_for_difficulty.add(group[rank].slug)
+            shortlist.update(selected_for_difficulty)
 
         selected_problems = [p for p in eligible if p.slug in shortlist]
         required_features = set(solved_slugs) | shortlist
@@ -529,7 +552,7 @@ class RecommendationService:
                 if max_pattern_weight
                 else 0
             )
-            median_rate = median_rates.get(problem.difficulty)
+            median_rate = median_rates.get(normalize_difficulty(problem.difficulty))
             difficulty_score = (
                 min(
                     max(0.5 + (median_rate - problem.acceptance_rate) / 2, 0.0),
@@ -564,7 +587,7 @@ class RecommendationService:
             if reason_slug is None:
                 related_solved = [
                     solved_slug
-                    for solved_slug in solved_slugs
+                    for solved_slug in solved_order
                     if tags_by_problem.get(solved_slug, set()) & tags
                 ]
                 reason_slug = related_solved[0] if related_solved else None
@@ -576,16 +599,25 @@ class RecommendationService:
                 "similar": similar_score,
                 "difficulty": difficulty_score,
             }
+            feedback_adjustment = float(
+                config.get("feedback_adjustments", {}).get(
+                    feedback_by_slug.get(slug), 0.0
+                )
+            )
+            breakdown["feedback_adjustment"] = feedback_adjustment
             candidates.append(
                 ScoredCandidate(
                     slug=slug,
                     title=problem.title,
-                    difficulty=problem.difficulty or "Unknown",
+                    difficulty=normalize_difficulty(problem.difficulty) or "Unknown",
                     concept_slugs=tuple(
                         sorted(tags & set(concepts))
                     ),
                     topic_slugs=tuple(sorted(tags)),
-                    score=weighted_score(breakdown, config["weights"]),
+                    score=min(
+                        max(weighted_score(breakdown, config["weights"]) + feedback_adjustment, 0.0),
+                        1.0,
+                    ),
                     score_breakdown=breakdown,
                     reason_problem_slug=reason_slug,
                     similarity=text_score,
@@ -839,7 +871,10 @@ class RecommendationService:
             ):
                 raise ValueError("Target recommendation was not found")
             problem = session.get(Problem, recommendation.problem_slug)
-            if problem is None or problem.difficulty not in DIFFICULTIES:
+            problem_difficulty = (
+                normalize_difficulty(problem.difficulty) if problem is not None else None
+            )
+            if problem is None or problem_difficulty is None:
                 raise ValueError("Recommendation has an unsupported difficulty")
             excluded = set(
                 session.scalars(
@@ -849,7 +884,7 @@ class RecommendationService:
                 )
             )
             difficulty_counts = {
-                difficulty: int(difficulty == problem.difficulty)
+                difficulty: int(difficulty == problem_difficulty)
                 for difficulty in DIFFICULTIES
             }
             candidates, _, concepts, similar_pairs = self._fetch_profile_data(
@@ -912,7 +947,7 @@ class RecommendationService:
                 difficulty: {
                     "requested": difficulty_counts[difficulty],
                     "available": sum(
-                        problem.difficulty == difficulty
+                        normalize_difficulty(problem.difficulty) == difficulty
                         and problem.slug not in solved_slugs
                         and (include_premium or not problem.is_premium)
                         and bool(

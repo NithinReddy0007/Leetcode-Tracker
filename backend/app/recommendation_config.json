@@ -9,5 +9,10 @@
   "pattern_half_life_days": 45,
   "text_batch_size": 20,
   "candidate_pool_per_difficulty": 120,
-  "cp_sat_time_limit_seconds": 10
+  "cp_sat_time_limit_seconds": 10,
+  "feedback_adjustments": {
+    "too_easy": -0.08,
+    "too_hard": -0.08,
+    "not_relevant": -0.2
+  }
 }

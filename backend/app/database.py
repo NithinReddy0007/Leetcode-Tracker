@@ -201,6 +201,16 @@ def create_database_engine(url: str | None = None) -> Engine:
 
 def create_schema(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE problems SET difficulty = 'Easy' WHERE lower(difficulty) = 'easy'")
+        )
+        connection.execute(
+            text("UPDATE problems SET difficulty = 'Medium' WHERE lower(difficulty) = 'medium'")
+        )
+        connection.execute(
+            text("UPDATE problems SET difficulty = 'Hard' WHERE lower(difficulty) = 'hard'")
+        )
     problem_columns = {
         column["name"] for column in inspect(engine).get_columns("problems")
     }

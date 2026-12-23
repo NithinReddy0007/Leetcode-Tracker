@@ -13,6 +13,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.database import Problem, ProblemTopic, Submission, SyncState, Topic
+from backend.app.difficulty import normalize_difficulty
 from backend.app.leetcode_client import LeetCodeAPIError, LeetCodeClient
 
 PROFILE_QUERY = """
@@ -142,7 +143,7 @@ class SyncService:
             problem_rows[slug] = {
                 "slug": slug,
                 "title": title,
-                "difficulty": question.get("difficulty"),
+                "difficulty": normalize_difficulty(question.get("difficulty")),
                 "is_premium": bool(question.get("paidOnly", False)),
                 "acceptance_rate": _normalize_acceptance_rate(
                     question.get("acRate")

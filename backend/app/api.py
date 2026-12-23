@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+import csv
 import json
+import io
 import os
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.config import PROJECT_ROOT, load_local_env
+from backend.app.difficulty import DIFFICULTIES, normalize_difficulty
 from backend.app.database import (
     PatternLabel,
     PracticeTarget,
@@ -36,7 +42,6 @@ from backend.app.pattern_service import (
 )
 from backend.app.recommendation_service import (
     CandidateShortage,
-    DIFFICULTIES,
     RecommendationService,
 )
 from backend.app.sync_service import PROFILE_QUERY, SyncService, submission_day
@@ -98,13 +103,42 @@ def _read_cookies() -> dict[str, str] | None:
     return {"LEETCODE_SESSION": session_cookie, "csrftoken": csrf_cookie}
 
 
+def _import_timestamp(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("Submission timestamp must be UTC epoch seconds or ISO datetime.")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
+    if isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            raise ValueError("ISO submission timestamps must include a timezone.")
+        return int(parsed.astimezone(timezone.utc).timestamp())
+    raise ValueError("Submission timestamp must be UTC epoch seconds or ISO datetime.")
+
+
+def _import_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.lower() in {"true", "false", "1", "0"}:
+        return value.lower() in {"true", "1"}
+    raise ValueError("Problem premium status must be true or false.")
+
+
 def _display_problem(session: Session, slug: str) -> dict[str, Any]:
     problem = session.get(Problem, slug)
     if problem is None:
         return {"slug": slug, "title": slug, "difficulty": "Unknown"}
     labels = list(
         session.execute(
-            select(PatternLabel.pattern_slug, PatternLabel.source).where(
+            select(
+                PatternLabel.pattern_slug,
+                PatternLabel.source,
+                PatternLabel.confidence,
+            ).where(
                 PatternLabel.problem_slug == slug
             )
         )
@@ -112,11 +146,11 @@ def _display_problem(session: Session, slug: str) -> dict[str, Any]:
     return {
         "slug": problem.slug,
         "title": problem.title,
-        "difficulty": problem.difficulty or "Unknown",
+        "difficulty": normalize_difficulty(problem.difficulty) or "Unknown",
         "is_premium": bool(problem.is_premium),
         "patterns": [
-            {"slug": pattern_slug, "source": source}
-            for pattern_slug, source in labels
+            {"slug": pattern_slug, "source": source, "confidence": confidence}
+            for pattern_slug, source, confidence in labels
         ],
     }
 
@@ -372,6 +406,184 @@ def sync_status(session: Session = Depends(get_session)) -> dict[str, Any]:
     }
 
 
+@app.post("/api/import")
+async def import_history(
+    request: Request,
+    history_complete: bool = False,
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    state = session.get(SyncState, 1)
+    if state is None:
+        raise HTTPException(status_code=409, detail="Save your profile before importing history.")
+    body = await request.body()
+    if len(body) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Import file exceeds 10 MB.")
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
+    try:
+        if content_type in {"text/csv", "application/csv"}:
+            decoded = body.decode("utf-8-sig")
+            submissions = list(csv.DictReader(io.StringIO(decoded)))
+            problems = []
+            confirmed_complete = history_complete
+        else:
+            payload = json.loads(body.decode("utf-8"))
+            if isinstance(payload, list):
+                submissions = payload
+                problems = []
+                confirmed_complete = history_complete
+            elif isinstance(payload, dict):
+                submissions = payload.get("submissions")
+                problems = payload.get("problems", [])
+                confirmed_complete = history_complete or payload.get(
+                    "history_complete", False
+                ) is True
+            else:
+                raise ValueError("JSON import must contain submissions.")
+    except (UnicodeDecodeError, json.JSONDecodeError, csv.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"Could not parse import: {exc}") from exc
+
+    if not isinstance(submissions, list) or not submissions:
+        raise HTTPException(status_code=422, detail="Import must contain submissions.")
+    if len(submissions) > 50000:
+        raise HTTPException(status_code=413, detail="Import exceeds 50,000 submissions.")
+    if not isinstance(problems, list):
+        raise HTTPException(status_code=422, detail="Problems must be a JSON list.")
+
+    problem_metadata: dict[str, dict[str, Any]] = {}
+    for item in problems:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=422, detail="Problem metadata must be objects.")
+        slug = item.get("titleSlug") or item.get("problem_slug") or item.get("slug")
+        if not isinstance(slug, str) or not slug:
+            raise HTTPException(status_code=422, detail="Problem metadata needs a slug.")
+        problem_metadata[slug] = item
+
+    submission_rows: list[dict[str, Any]] = []
+    for item in submissions:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=422, detail="Submission rows must be objects.")
+        submission_id = item.get("id") or item.get("submission_id")
+        slug = item.get("titleSlug") or item.get("problem_slug") or item.get("slug")
+        status = item.get("statusDisplay") or item.get("status")
+        if submission_id is None or not isinstance(slug, str) or not slug:
+            raise HTTPException(status_code=422, detail="Each submission needs an ID and problem slug.")
+        if not isinstance(status, str) or not status:
+            raise HTTPException(status_code=422, detail="Each submission needs a status.")
+        try:
+            timestamp = _import_timestamp(
+                item.get("timestamp", item.get("submitted_at_utc", item.get("submitted_at")))
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        submission_rows.append(
+            {
+                "id": str(submission_id),
+                "problem_slug": slug,
+                "submitted_at_utc": timestamp,
+                "status": status,
+                "language": item.get("lang") or item.get("language"),
+            }
+        )
+        if slug not in problem_metadata and item.get("title"):
+            problem_metadata[slug] = item
+
+    referenced_slugs = {row["problem_slug"] for row in submission_rows}
+    existing_slugs = set(
+        session.scalars(
+            select(Problem.slug).where(Problem.slug.in_(referenced_slugs))
+        )
+    )
+    for slug in sorted(referenced_slugs - existing_slugs):
+        item = problem_metadata.get(slug, {})
+        title = item.get("title")
+        difficulty = normalize_difficulty(item.get("difficulty"))
+        premium_value = item.get("is_premium", item.get("paidOnly"))
+        if (
+            not isinstance(title, str)
+            or difficulty not in DIFFICULTIES
+            or premium_value is None
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Problem '{slug}' is not in the local catalog. Include its title, "
+                    "difficulty, and premium status in the import."
+                ),
+            )
+        try:
+            premium = _import_bool(premium_value)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        session.execute(
+            sqlite_insert(Problem)
+            .values(
+                slug=slug,
+                title=title,
+                difficulty=difficulty,
+                is_premium=premium,
+            )
+            .on_conflict_do_nothing(index_elements=[Problem.slug])
+        )
+        tags = item.get("topicTags", item.get("topic_tags", []))
+        if isinstance(tags, list):
+            for tag in tags:
+                if isinstance(tag, dict):
+                    tag_slug = tag.get("slug")
+                    tag_name = tag.get("name")
+                else:
+                    tag_slug = tag_name = None
+                if isinstance(tag_slug, str) and tag_slug and isinstance(tag_name, str):
+                    session.execute(
+                        sqlite_insert(Topic)
+                        .values(slug=tag_slug, name=tag_name)
+                        .on_conflict_do_nothing(index_elements=[Topic.slug])
+                    )
+                    session.execute(
+                        sqlite_insert(ProblemTopic)
+                        .values(problem_slug=slug, topic_slug=tag_slug)
+                        .on_conflict_do_nothing(
+                            index_elements=[
+                                ProblemTopic.problem_slug,
+                                ProblemTopic.topic_slug,
+                            ]
+                        )
+                    )
+
+    result = session.execute(
+        sqlite_insert(Submission)
+        .values(submission_rows)
+        .on_conflict_do_nothing(index_elements=[Submission.id])
+    )
+    state.history_complete = bool(state.history_complete or confirmed_complete)
+    state.sync_status = "imported"
+    state.oldest_submission_at_utc = session.scalar(
+        select(func.min(Submission.submitted_at_utc))
+    )
+    state.newest_submission_at_utc = session.scalar(
+        select(func.max(Submission.submitted_at_utc))
+    )
+    if state.account_start_date is None and state.oldest_submission_at_utc is not None:
+        state.account_start_date = submission_day(
+            state.oldest_submission_at_utc, state.timezone_name
+        )
+        state.account_start_date_source = "oldest_submission"
+    session.commit()
+    with SessionFactory() as label_session:
+        refresh_auto_labels(label_session)
+    return {
+        "inserted_submissions": max(result.rowcount or 0, 0),
+        "total_submissions": session.scalar(
+            select(func.count()).select_from(Submission)
+        )
+        or 0,
+        "history_complete": state.history_complete,
+        "account_start_date": (
+            state.account_start_date.isoformat() if state.account_start_date else None
+        ),
+        "account_start_date_source": state.account_start_date_source,
+    }
+
+
 @app.get("/api/statistics")
 def statistics(session: Session = Depends(get_session)) -> dict[str, Any]:
     state = session.get(SyncState, 1)
@@ -388,8 +600,9 @@ def statistics(session: Session = Depends(get_session)) -> dict[str, Any]:
     solve_dates: set[date] = set()
     for slug, timestamp in accepted:
         problem = session.get(Problem, slug)
-        if problem and problem.difficulty in solved_by_difficulty:
-            solved_by_difficulty[problem.difficulty] += 1
+        difficulty = normalize_difficulty(problem.difficulty) if problem else None
+        if difficulty in solved_by_difficulty:
+            solved_by_difficulty[difficulty] += 1
         solve_dates.add(submission_day(timestamp, timezone_name))
 
     total_submissions = session.scalar(
@@ -481,8 +694,9 @@ def timeline(
         day = by_day.setdefault(
             local_day.isoformat(), {"Easy": 0, "Medium": 0, "Hard": 0}
         )
-        if problem.difficulty in day:
-            day[problem.difficulty] += 1
+        difficulty = normalize_difficulty(problem.difficulty)
+        if difficulty in day:
+            day[difficulty] += 1
     return {
         "year": selected_year,
         "timezone_name": timezone_name,
@@ -523,12 +737,13 @@ def history_strip(session: Session = Depends(get_session)) -> dict[str, Any]:
         if not start_date <= solved_day <= local_today:
             continue
         problem = session.get(Problem, slug)
-        if problem is None or problem.difficulty not in DIFFICULTIES:
+        difficulty = normalize_difficulty(problem.difficulty) if problem else None
+        if problem is None or difficulty is None:
             continue
         counts = by_day.setdefault(
             solved_day, {"Easy": 0, "Medium": 0, "Hard": 0}
         )
-        counts[problem.difficulty] += 1
+        counts[difficulty] += 1
     return {
         "start_date": start_date.isoformat(),
         "end_date": local_today.isoformat(),
@@ -591,7 +806,11 @@ def timeline_day(
             start_utc <= first_accepted < end_utc
         )
         problems.append(item)
-    return {"date": day.isoformat(), "problems": problems}
+    return {
+        "date": day.isoformat(),
+        "timezone_name": timezone_name,
+        "problems": problems,
+    }
 
 
 @app.get("/api/concepts")
@@ -951,5 +1170,27 @@ def replace_recommendation(
     except ValueError as exc:
         status_code = 404 if str(exc) == "Problem was not found" else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    session.expire_all()
     target = session.get(PracticeTarget, target_id)
     return _target_json(session, target)
+
+
+frontend_dist = PROJECT_ROOT / "frontend" / "dist"
+if frontend_dist.is_dir():
+    app.mount(
+        "/assets",
+        StaticFiles(directory=frontend_dist / "assets"),
+        name="frontend-assets",
+    )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_frontend(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API route not found.")
+        root = frontend_dist.resolve()
+        requested = (root / full_path).resolve()
+        if requested != root and root not in requested.parents:
+            raise HTTPException(status_code=404, detail="File not found.")
+        if requested.is_file():
+            return FileResponse(requested)
+        return FileResponse(root / "index.html")
